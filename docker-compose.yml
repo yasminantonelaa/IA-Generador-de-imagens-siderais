@@ -1,0 +1,36 @@
+services:
+  cosmos-app:
+    build: .
+    container_name: celestial_generator_app
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./models:/app/models
+      - huggingface_cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  cosmos-train:
+    build: .
+    container_name: celestial_generator_train
+    command: python3 src/train.py
+    volumes:
+      - ./models:/app/models
+      - huggingface_cache:/root/.cache/huggingface
+    profiles:
+      - train
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  huggingface_cache:
