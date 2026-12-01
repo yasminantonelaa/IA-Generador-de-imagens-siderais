@@ -122,6 +122,7 @@ def coletar_dataset():
     return dataset
 
 
+import math
 import os
 
 import torch
@@ -130,6 +131,7 @@ from torch.utils.data import DataLoader
 from torchvision import transforms
 from tqdm import tqdm
 from diffusers import StableDiffusionPipeline, DDPMScheduler
+from diffusers.optimization import get_scheduler
 from diffusers.utils import convert_state_dict_to_diffusers
 from peft import LoraConfig
 from peft.utils import get_peft_model_state_dict
@@ -167,9 +169,16 @@ def treinar(dataset, model_id, pasta_saida, epocas, device="cuda"):
 
     parametros_unet = [p for p in unet.parameters() if p.requires_grad]
     parametros_texto = [p for p in text_encoder.parameters() if p.requires_grad]
+
+    # Mostra quanto do modelo é de fato treinado: só os adaptadores LoRA, o resto fica congelado
+    treinaveis = sum(p.numel() for p in parametros_unet + parametros_texto)
+    total = sum(p.numel() for m in (unet, text_encoder, vae) for p in m.parameters())
+    print(f"Parâmetros treináveis: {treinaveis:,} de {total:,} ({100 * treinaveis / total:.2f}%)")
+
+    # 1e-4/5e-5 fez o loss subir de 0,14 para 0,85 em 10 épocas (imagem virou ruído); taxas menores estabilizaram
     optimizer = torch.optim.AdamW([
-        {"params": parametros_unet, "lr": 1e-4},
-        {"params": parametros_texto, "lr": 5e-5},
+        {"params": parametros_unet, "lr": 5e-5},
+        {"params": parametros_texto, "lr": 1e-5},
     ])
 
     # Imagens já chegam 512x512 da coleta; o flip dobra a variedade sem custo
@@ -190,17 +199,26 @@ def treinar(dataset, model_id, pasta_saida, epocas, device="cuda"):
         )
         return {"pixel_values": pixel_values, "input_ids": tokens.input_ids}
 
-    def salvar_lora():
+    def salvar_lora(pasta):
         # Passar o módulo inteiro gravaria a UNet completa (GBs); aqui vão só as camadas LoRA
         StableDiffusionPipeline.save_lora_weights(
-            save_directory=pasta_saida,
+            save_directory=pasta,
             unet_lora_layers=convert_state_dict_to_diffusers(get_peft_model_state_dict(unet)),
             text_encoder_lora_layers=convert_state_dict_to_diffusers(get_peft_model_state_dict(text_encoder)),
         )
 
     train_dataloader = DataLoader(dataset, batch_size=2, shuffle=True, collate_fn=collate_fn)
+
+    # Warmup evita passos grandes enquanto o AdamW ainda não estimou os gradientes; o cosine reduz a taxa no fim
+    passos_totais = math.ceil(len(train_dataloader) / GRAD_ACCUM) * epocas
+    lr_scheduler = get_scheduler(
+        "cosine", optimizer=optimizer,
+        num_warmup_steps=int(0.1 * passos_totais), num_training_steps=passos_totais,
+    )
+
     unet.train()
     text_encoder.train()
+    melhor_loss = float("inf")
 
     for epoca in range(epocas):
         optimizer.zero_grad()
@@ -233,22 +251,34 @@ def treinar(dataset, model_id, pasta_saida, epocas, device="cuda"):
                 torch.nn.utils.clip_grad_norm_(parametros_unet, 1.0)
                 torch.nn.utils.clip_grad_norm_(parametros_texto, 1.0)
                 optimizer.step()
+                lr_scheduler.step()
                 optimizer.zero_grad()
 
         if passos_validos == 0:
             raise RuntimeError("Todos os passos da época deram NaN; o treino não está aprendendo.")
-        print(f"Época {epoca + 1}/{epocas} | Loss médio: {soma_loss / passos_validos:.4f}")
-        # Salva a cada época: se a sessão cair no meio, não se perde o treino inteiro
-        salvar_lora()
+        loss_medio = soma_loss / passos_validos
+        print(f"Época {epoca + 1}/{epocas} | Loss médio: {loss_medio:.4f}")
+
+        # Cada época fica guardada para comparar as imagens depois, e a sessão cair não perde o treino
+        salvar_lora(os.path.join(pasta_saida, f"epoca_{epoca + 1}"))
+        if loss_medio < melhor_loss:
+            melhor_loss = loss_medio
+            # A pasta principal (lida pelo app.py) sempre fica com a época de menor loss
+            salvar_lora(pasta_saida)
+            print(f"  Nova melhor época: {epoca + 1}")
+        elif loss_medio > 1.5 * melhor_loss:
+            # Loss disparando é sinal de divergência; continuar só estragaria mais os pesos
+            print(f"Parada automática: loss {loss_medio:.4f} passou de 1,5x o melhor ({melhor_loss:.4f}).")
+            break
 
     arquivo = os.path.join(pasta_saida, "pytorch_lora_weights.safetensors")
-    print(f"Treinamento concluído! {arquivo} ({os.path.getsize(arquivo) / 1e6:.1f} MB)")
+    print(f"Treinamento concluído! Melhor loss {melhor_loss:.4f} em {arquivo} ({os.path.getsize(arquivo) / 1e6:.1f} MB)")
 
 
 # Espelho oficial do SD 1.5: o repositório "runwayml/stable-diffusion-v1-5" foi removido do Hugging Face
 MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 PASTA_MODELO = "/app/models/meu_modelo_cosmos_completo"
-EPOCAS = int(os.environ.get("EPOCAS", "10"))  # EPOCAS=1 para um teste rápido
+EPOCAS = int(os.environ.get("EPOCAS", "5"))  # EPOCAS=1 para um teste rápido
 
 
 if __name__ == "__main__":
