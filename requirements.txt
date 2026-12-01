@@ -2,8 +2,8 @@ diffusers>=0.27.0
 transformers>=4.38.0
 accelerate>=0.27.0
 peft>=0.9.0
-datasets>=2.18.0
-gradio>=4.20.0
+gradio>=6.0
+requests
 scipy
 safetensors
 Pillow
