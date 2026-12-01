@@ -1,40 +1,46 @@
+"""Interface web do IA-SPACE (mesma geração e layout da Célula 4 do notebook)."""
+import logging
 import os
 import traceback
+import warnings
+
+# Avisos de depreciação e de "HF_TOKEN" não são erros; o modelo base é público e não precisa de login
+warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", message=".*unauthenticated requests.*")
+logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
+
 import torch
 import gradio as gr
 from diffusers import StableDiffusionPipeline
 
-model_id = "runwayml/stable-diffusion-v1-5"
-lora_path = "/app/models/meu_modelo_cosmos_completo"
+# Espelho oficial do SD 1.5: o repositório "runwayml/stable-diffusion-v1-5" foi removido do Hugging Face
+MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+PASTA_MODELO = "/app/models/meu_modelo_cosmos_completo"
 device = "cuda" if torch.cuda.is_available() else "cpu"
 dtype = torch.float16 if device == "cuda" else torch.float32
 
 print(f"Carregando pipeline no dispositivo: {device}")
-pipe = StableDiffusionPipeline.from_pretrained(model_id, torch_dtype=dtype)
-
-# Desativa filtro NSFW (evita falso-positivo em imagens espaciais escuras)
-pipe.safety_checker = None
+pipe = StableDiffusionPipeline.from_pretrained(MODEL_ID, torch_dtype=dtype, safety_checker=None)
+# O filtro NSFW marca fotos escuras do espaço profundo como impróprias e devolve imagem preta
 pipe.requires_safety_checker = False
 
-# Carrega os pesos LoRA treinados, se disponiveis
-if os.path.exists(lora_path) and os.listdir(lora_path):
-    print(f"Carregando pesos LoRA personalizados de {lora_path}...")
-    pipe.load_lora_weights(lora_path)
+# Checa o arquivo, não só a pasta: sem ele o diffusers procuraria o nome no Hugging Face e falharia com erro 401
+if os.path.isfile(os.path.join(PASTA_MODELO, "pytorch_lora_weights.safetensors")):
+    print(f"Carregando pesos LoRA personalizados de {PASTA_MODELO}...")
+    pipe.load_lora_weights(PASTA_MODELO)
 else:
-    print("Aviso: Pesos LoRA personalizados nao encontrados. Rodando com o modelo base.")
+    print("Aviso: pesos LoRA não encontrados. Rodando com o modelo base (treine com o serviço cosmos-train).")
 
 pipe.to(device)
 if device == "cuda":
+    # Pipeline inteira em fp16; converter só o VAE para fp32 causa "Input type (Half) and bias type (float)"
     pipe.vae.config.force_upcast = True
-
-pipe.unet.eval()
-pipe.text_encoder.eval()
+pipe.set_progress_bar_config(disable=True)
 
 
 def gerar_corpo_celeste(descricao_en, guidance_scale, passos, seed):
     if not descricao_en or not descricao_en.strip():
         return None, "Please enter a celestial body description before generating."
-
     try:
         prompt_final = (
             f"sks_cosmos astronomical photo, {descricao_en.strip()}, "
@@ -44,13 +50,12 @@ def gerar_corpo_celeste(descricao_en, guidance_scale, passos, seed):
             "cartoon, anime, painting, drawing, illustration, blurry, "
             "low quality, text, watermark, signature, frame, border"
         )
-
         generator = None
         if seed is not None and int(seed) >= 0:
             generator = torch.Generator(device=device).manual_seed(int(seed))
 
         with torch.inference_mode():
-            image = pipe(
+            imagem = pipe(
                 prompt_final,
                 negative_prompt=negative_prompt,
                 num_inference_steps=int(passos),
@@ -59,32 +64,17 @@ def gerar_corpo_celeste(descricao_en, guidance_scale, passos, seed):
                 width=512,
                 generator=generator,
             ).images[0]
-
-        return image, prompt_final
-
+        return imagem, prompt_final
     except Exception as e:
-        erro_detalhado = f"Generation failed: {str(e)}\n\n{traceback.format_exc()}"
-        print(erro_detalhado)
-        return None, f"Technical error: {str(e)}"
+        print(f"Generation failed: {e}\n\n{traceback.format_exc()}")
+        return None, f"Technical error: {e}"
 
 
 custom_css = """
-.gradio-container {
-    max-width: 100% !important;
-    width: 100% !important;
-    margin: 0 auto !important;
-    padding: 16px !important;
-    box-sizing: border-box !important;
-}
-.responsive-row {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    gap: 16px !important;
-}
-.responsive-col {
-    flex: 1 1 320px !important;
-    min-width: 280px !important;
-}
+.gradio-container { max-width: 100% !important; width: 100% !important; margin: 0 auto !important;
+                    padding: 16px !important; box-sizing: border-box !important; }
+.responsive-row { display: flex !important; flex-wrap: wrap !important; gap: 16px !important; }
+.responsive-col { flex: 1 1 320px !important; min-width: 280px !important; }
 """
 
 with gr.Blocks(title="Celestial Body AI Generator") as demo:
@@ -93,7 +83,6 @@ with gr.Blocks(title="Celestial Body AI Generator") as demo:
         "Describe the celestial body characteristics in *English*. "
         "The system automatically applies the trained cosmos weights."
     )
-
     with gr.Row(elem_classes=["responsive-row"]):
         with gr.Column(elem_classes=["responsive-col"]):
             entrada_texto = gr.Textbox(
@@ -101,30 +90,12 @@ with gr.Blocks(title="Celestial Body AI Generator") as demo:
                 placeholder="Ex: A white dwarf star in a binary system with a medium-sized blue star...",
                 lines=3,
             )
-
-            slider_guidance = gr.Slider(
-                minimum=1.0,
-                maximum=15.0,
-                value=8.5,
-                step=0.5,
-                label="Guidance Scale (Text adherence - recommended: 7.5 to 10.0)",
-            )
-
-            slider_passos = gr.Slider(
-                minimum=15,
-                maximum=60,
-                value=35,
-                step=5,
-                label="Inference Steps (More steps = more detail, slightly slower)",
-            )
-
-            numero_seed = gr.Number(
-                value=-1,
-                label="Seed (-1 for a random image on every click)",
-            )
-
+            slider_guidance = gr.Slider(1.0, 15.0, value=8.5, step=0.5,
+                                        label="Guidance Scale (Text adherence - recommended: 7.5 to 10.0)")
+            slider_passos = gr.Slider(15, 60, value=35, step=5,
+                                      label="Inference Steps (More steps = more detail, slightly slower)")
+            numero_seed = gr.Number(value=-1, precision=0, label="Seed (-1 for a random image on every click)")
             btn_gerar = gr.Button("Generate Image", variant="primary")
-
             gr.Examples(
                 examples=[
                     ["A pink comet in a violet galaxy entering a binary system of white stars", 8.5, 35, -1],
@@ -135,7 +106,6 @@ with gr.Blocks(title="Celestial Body AI Generator") as demo:
                 inputs=[entrada_texto, slider_guidance, slider_passos, numero_seed],
                 label="Ready-to-Use Examples (Click to fill)",
             )
-
         with gr.Column(elem_classes=["responsive-col"]):
             saida_imagem = gr.Image(label="Generated Celestial Body", type="pil", height=380)
             saida_prompt = gr.Textbox(label="Full Prompt Sent to Model", interactive=False, lines=3)
@@ -147,6 +117,7 @@ with gr.Blocks(title="Celestial Body AI Generator") as demo:
     )
 
 if __name__ == "__main__":
+    # max_size=1: uma geração por vez, a GPU não comporta duas em paralelo
     demo.queue(max_size=1).launch(
         server_name="0.0.0.0",
         server_port=7860,
