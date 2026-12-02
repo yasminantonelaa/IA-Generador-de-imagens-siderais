@@ -7,3 +7,6 @@ venv/
 .ipynb_checkpoints/
 models/*
 !models/.gitkeep
+mlflow.db
+mlruns/
+mlartifacts/
