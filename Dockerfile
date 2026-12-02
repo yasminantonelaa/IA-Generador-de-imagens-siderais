@@ -20,6 +20,7 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Copia os codigos-fonte e cria diretorio de modelos
 COPY src/ ./src/
+COPY tests/ ./tests/
 RUN mkdir -p /app/models
 
 EXPOSE 7860

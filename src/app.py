@@ -12,6 +12,7 @@ logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 import torch
 import gradio as gr
 from diffusers import StableDiffusionPipeline
+from safetensors.torch import load_file
 
 # Espelho oficial do SD 1.5: o repositório "runwayml/stable-diffusion-v1-5" foi removido do Hugging Face
 MODEL_ID = "stable-diffusion-v1-5/stable-diffusion-v1-5"
@@ -27,7 +28,12 @@ pipe.requires_safety_checker = False
 # Checa o arquivo, não só a pasta: sem ele o diffusers procuraria o nome no Hugging Face e falharia com erro 401
 if os.path.isfile(os.path.join(PASTA_MODELO, "pytorch_lora_weights.safetensors")):
     print(f"Carregando pesos LoRA personalizados de {PASTA_MODELO}...")
-    pipe.load_lora_weights(PASTA_MODELO)
+    pesos = load_file(os.path.join(PASTA_MODELO, "pytorch_lora_weights.safetensors"))
+    # O treino no Kaggle usou transformers 5, que salva o CLIP sem o nível "text_model";
+    # o transformers 4 da imagem Docker exige esse nível, senão nenhum peso do text encoder casa
+    if hasattr(pipe.text_encoder, "text_model"):
+        pesos = {k.replace("text_encoder.encoder.", "text_encoder.text_model.encoder.", 1): v for k, v in pesos.items()}
+    pipe.load_lora_weights(pesos)
 else:
     print("Aviso: pesos LoRA não encontrados. Rodando com o modelo base (treine com o serviço cosmos-train).")
 

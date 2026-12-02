@@ -32,5 +32,17 @@ services:
               count: 1
               capabilities: [gpu]
 
+  # Mesma interface sem reservar GPU: para máquinas sem NVIDIA (gera em minutos, não segundos)
+  cosmos-app-cpu:
+    build: .
+    container_name: celestial_generator_app_cpu
+    ports:
+      - "7860:7860"
+    volumes:
+      - ./models:/app/models
+      - huggingface_cache:/root/.cache/huggingface
+    profiles:
+      - cpu
+
 volumes:
   huggingface_cache:

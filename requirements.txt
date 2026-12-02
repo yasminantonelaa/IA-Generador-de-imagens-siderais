@@ -1,5 +1,7 @@
-diffusers>=0.27.0
-transformers>=4.38.0
+# Limites superiores: a imagem Docker usa torch 2.5.1 (índice cu121), e as versões
+# diffusers>=0.41 e transformers>=5 exigem torch>=2.6 (quebram já no import)
+diffusers>=0.27.0,<0.41
+transformers>=4.38.0,<5
 accelerate>=0.27.0
 peft>=0.9.0
 gradio>=6.0
@@ -7,3 +9,4 @@ requests
 scipy
 safetensors
 Pillow
+pytest
